@@ -84,9 +84,13 @@ public class MediBridgeHttpServer {
             }).toList();
 
             Map<String, Object> out = new LinkedHashMap<>();
+            out.put("patientIssue", res.patientIssue());
             out.put("plainExplanation", res.plainExplanation());
             out.put("medicines", medsList);
+            out.put("advisedTestsAndCare", res.advisedTestsAndCare());
             out.put("precautions", res.precautions());
+            out.put("fromAi", res.fromAi());
+            if (res.warning() != null) out.put("warning", res.warning());
             return out;
         }));
 

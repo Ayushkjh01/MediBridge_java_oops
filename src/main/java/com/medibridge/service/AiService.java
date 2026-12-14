@@ -17,7 +17,15 @@ public interface AiService {
 
     record DecodedMedicine(String name, String dose, String timing, String timingDetail, int durationDays) {}
 
-    record DecodedPrescriptionResult(String plainExplanation, List<DecodedMedicine> medicines, List<String> precautions, boolean fromAi) {}
+    record DecodedPrescriptionResult(
+            String patientIssue,
+            String plainExplanation,
+            List<DecodedMedicine> medicines,
+            List<String> advisedTestsAndCare,
+            List<String> precautions,
+            boolean fromAi,
+            String warning
+    ) {}
 
     record RoadmapStep(String title, String timeframe, String description) {}
 

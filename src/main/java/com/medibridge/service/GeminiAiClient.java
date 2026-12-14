@@ -22,7 +22,7 @@ import java.util.*;
  * with graceful deterministic fallbacks when GEMINI_API_KEY is not configured or offline.
  */
 public class GeminiAiClient implements AiService {
-    private static final String DEFAULT_MODEL = "gemini-2.5-flash";
+    private static final String DEFAULT_MODEL = "gemini-3.5-flash-lite";
     private final HttpClient httpClient;
     private final HealthParameterEvaluator evaluator;
 
@@ -61,15 +61,15 @@ public class GeminiAiClient implements AiService {
         payload.put("contents", List.of(Map.of("role", "user", "parts", parts)));
         payload.put("generationConfig", Map.of("responseMimeType", "application/json"));
 
-        boolean isVertexExpress = apiKey.startsWith("AQ.");
-        String url = isVertexExpress
+        boolean forceVertex = "true".equalsIgnoreCase(EnvLoader.get("GEMINI_USE_VERTEX"));
+        String url = forceVertex
                 ? "https://aiplatform.googleapis.com/v1/publishers/google/models/" + getModel() + ":generateContent"
                 : "https://generativelanguage.googleapis.com/v1beta/models/" + getModel() + ":generateContent";
 
         try {
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
-                    .timeout(Duration.ofSeconds(30))
+                    .timeout(Duration.ofSeconds(60))
                     .header("Content-Type", "application/json")
                     .header("x-goog-api-key", apiKey)
                     .header("User-Agent", "medibridge-java")
@@ -91,6 +91,9 @@ public class GeminiAiClient implements AiService {
             List<Object> respParts = (List<Object>) content.get("parts");
             Map<String, Object> part0 = (Map<String, Object>) respParts.get(0);
             String text = String.valueOf(part0.get("text")).trim();
+            if (text.startsWith("```")) {
+                text = text.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "").trim();
+            }
             return JsonCodec.parseObject(text);
         } catch (RuntimeException re) {
             throw re;
@@ -165,18 +168,19 @@ public class GeminiAiClient implements AiService {
         Language lang = targetLanguage != null ? targetLanguage : Language.EN;
 
         if (!isConfigured()) {
-            return new DecodedPrescriptionResult(
-                    "Plain-language offline preview: Follow each medicine at its scheduled meal time and keep a glass of water ready.",
-                    List.of(new DecodedMedicine("Prescribed Medicine", "As directed", "morning", "After breakfast", 7)),
-                    List.of("Do not skip doses without asking your doctor.", "Store tablets in a cool, dry place."),
-                    false
-            );
+            return decodeOfflineFallback(textNote, imageBase64 != null && !imageBase64.isBlank());
         }
 
         String instruction = String.join("\n",
-                "You are helping a rural or elderly patient understand a doctor's prescription or clinical note.",
+                "You are helping a rural or elderly patient understand a doctor's handwritten or typed prescription.",
+                "Carefully read ALL sections: chief complaints / symptoms / diagnosis (C/O, Dx), advised tests or physiotherapy (Adv), and every prescribed medicine (Rx, Tab, Cap, Syp, dosage schedules like 1+0+1, OD, BD, TDS, before/after food, duration).",
                 "Translate and explain everything in " + lang.getPromptName() + " using warm, plain, everyday language avoiding jargon.",
-                "Return JSON with keys: \"plainExplanation\" (string), \"medicines\" (array of {name, dose, timing (morning|afternoon|evening|night), timingDetail, durationDays}), and \"precautions\" (string array of 2-3 items).",
+                "Return JSON with keys:",
+                "- \"patientIssue\" (string: clear plain-language summary of what issue/symptoms/condition the patient has based on the prescription, or \"Not explicitly written on prescription\" if absent),",
+                "- \"plainExplanation\" (string: 2-3 simple sentences explaining the overall treatment plan),",
+                "- \"medicines\" (array of {name, dose, timing (morning|afternoon|evening|night), timingDetail, durationDays}),",
+                "- \"advisedTestsAndCare\" (string array of any advised tests, scans like X-Ray/MRI, supports, physiotherapy, or exercises),",
+                "- \"precautions\" (string array of 2-3 simple safety precautions).",
                 (textNote != null && !textNote.isBlank()) ? "Prescription / Doctor Note text:\n" + textNote : "Read the attached prescription image carefully."
         );
 
@@ -189,7 +193,7 @@ public class GeminiAiClient implements AiService {
                     Map<String, Object> m = (Map<String, Object>) rawMap;
                     meds.add(new DecodedMedicine(
                             JsonCodec.asString(m, "name", "Medicine"),
-                            JsonCodec.asString(m, "dose", "1 tab"),
+                            JsonCodec.asString(m, "dose", "As directed"),
                             JsonCodec.asString(m, "timing", "morning"),
                             JsonCodec.asString(m, "timingDetail", "After food"),
                             JsonCodec.asInt(m, "durationDays", 7)
@@ -198,10 +202,71 @@ public class GeminiAiClient implements AiService {
             }
         }
         return new DecodedPrescriptionResult(
+                JsonCodec.asString(parsed, "patientIssue", "Not specified on prescription"),
                 JsonCodec.asString(parsed, "plainExplanation", ""),
                 meds,
+                toStringList(parsed.get("advisedTestsAndCare")),
                 toStringList(parsed.get("precautions")),
-                true
+                true,
+                null
+        );
+    }
+
+    private DecodedPrescriptionResult decodeOfflineFallback(String textNote, boolean hasImage) {
+        if (hasImage && (textNote == null || textNote.isBlank())) {
+            return new DecodedPrescriptionResult(
+                    "Unable to read image offline — live Gemini AI key is not configured on the server.",
+                    "Prescription image OCR requires a live GEMINI_API_KEY in server environment variables (.env or Render Environment).",
+                    List.of(),
+                    List.of(),
+                    List.of("Add a valid GEMINI_API_KEY to enable handwritten prescription image decoding.", "Or type/paste the prescription text in the box above."),
+                    false,
+                    "GEMINI_API_KEY is not configured on this server, so uploaded images cannot be read by AI yet."
+            );
+        }
+
+        String text = textNote == null ? "" : textNote.trim();
+        List<DecodedMedicine> parsedMeds = new ArrayList<>();
+        String[] lines = text.split("[\\r\\n,;]+");
+        for (String rawLine : lines) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) continue;
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("(?i)(?:Tab\\.?|Cap\\.?|Syp\\.?|Inj\\.?)?\\s*([A-Za-z][A-Za-z0-9+\\-\\s]{1,28}?)\\s+(\\d+(?:\\.\\d+)?\\s*(?:mg|mcg|ml|g))?(?:\\s+(OD|BD|TDS|HS|1\\+0\\+1|1\\+1\\+1|0\\+1\\+0|0\\+0\\+1))?.*")
+                    .matcher(line);
+            if (m.matches()) {
+                String name = m.group(1).trim();
+                String dose = m.group(2) != null ? m.group(2).trim() : "As directed";
+                String freq = m.group(3) != null ? m.group(3).toUpperCase(Locale.ROOT) : "OD";
+                String timing = (freq.contains("HS") || freq.equals("0+0+1")) ? "night"
+                        : (freq.equals("0+1+0") ? "afternoon" : "morning");
+                String detail = switch (freq) {
+                    case "BD", "1+0+1" -> "Twice daily (morning & night)";
+                    case "TDS", "1+1+1" -> "Three times a day after meals";
+                    case "0+1+0" -> "Afternoon with food";
+                    case "HS", "0+0+1" -> "At night / bedtime";
+                    default -> "Once daily after breakfast";
+                };
+                int days = 7;
+                java.util.regex.Matcher dm = java.util.regex.Pattern.compile("(?i)(\\d+)\\s*(?:days?|d)\\b").matcher(line);
+                if (dm.find()) {
+                    days = Integer.parseInt(dm.group(1));
+                }
+                parsedMeds.add(new DecodedMedicine(name, dose, timing, detail, days));
+            }
+        }
+        if (parsedMeds.isEmpty()) {
+            parsedMeds.add(new DecodedMedicine("Prescribed Medicine", "As directed", "morning", "Follow doctor's timing", 7));
+        }
+
+        return new DecodedPrescriptionResult(
+                "Extracted from pasted clinical note (Offline Mode)",
+                "Offline text summary: Follow the extracted schedule below and confirm exact dosages with your doctor or pharmacist.",
+                parsedMeds,
+                List.of(),
+                List.of("Do not skip doses without asking your doctor.", "Configure GEMINI_API_KEY for full AI translation and image decoding."),
+                false,
+                hasImage ? "GEMINI_API_KEY is not configured; only pasted text was parsed." : null
         );
     }
 

@@ -261,7 +261,9 @@ public class MediBridgeTestRunner {
                 assertTrue(decode.body().contains("plainExplanation") || decode.body().contains("Gemini API error"), "Decode returned response or Gemini API status");
             } else {
                 assertEq(200, decode.statusCode(), "POST /api/ai/decode-prescription returns 200 in offline fallback");
-                assertTrue(decode.body().contains("plainExplanation"), "Decode returns plainExplanation");
+                assertTrue(decode.body().contains("Metformin"), "Offline text decode extracts Metformin");
+                assertTrue(decode.body().contains("patientIssue"), "Decode response includes patientIssue");
+                assertTrue(decode.body().contains("advisedTestsAndCare"), "Decode response includes advisedTestsAndCare");
             }
         } catch (Exception e) {
             failed++;

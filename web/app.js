@@ -18,6 +18,8 @@
     aiSummaryCache: {},
     simpleExpCache: {},
     decodedRx: null,
+    decodingRx: false,
+    healthStatus: null,
     donorMatches: null,
     toast: null,
     modal: null,
@@ -59,14 +61,16 @@
   }
 
   async function refreshAll() {
-    const [st, ad, dn] = await Promise.all([
+    const [st, ad, dn, hl] = await Promise.all([
       api('/api/state'),
       api('/api/alerts/state'),
       api('/api/donors'),
+      api('/api/health').catch(() => null),
     ]);
     store.state = st;
     store.addon = ad;
     store.donorState = dn;
+    store.healthStatus = hl;
     if (!store.state.patients.find((p) => p.id === store.selectedPatientId) && store.state.patients.length) {
       store.selectedPatientId = store.state.patients[0].id;
     }
@@ -648,21 +652,53 @@
                     .join('')}
                 </div>
                 <div class="card">
-                  <h3>✨ Prescription Decoder (AI + Plain Language)</h3>
+                  <div class="row" style="margin-bottom:8px">
+                    <h3 style="margin:0">✨ Prescription Decoder (AI + Plain Language)</h3>
+                    <span class="badge ${store.healthStatus?.geminiConfigured ? 'badge-green' : 'badge-amber'}">
+                      ${store.healthStatus?.geminiConfigured ? 'Live Gemini Vision AI' : 'Offline Text Mode'}
+                    </span>
+                  </div>
+                  ${
+                    !store.healthStatus?.geminiConfigured
+                      ? `<div class="banner-warn" style="margin-bottom:10px">Note: <code>GEMINI_API_KEY</code> is not set on this server, so handwritten prescription image OCR is disabled. Paste prescription text below or add a Gemini key on the server.</div>`
+                      : ''
+                  }
                   <form id="rx-decode-form">
                     <textarea id="rx-text" class="textarea" rows="3" placeholder="Paste doctor prescription note (e.g., Tab Metformin 500mg BD after meals x 30 days)"></textarea>
-                    <label class="muted" style="display:block;margin:8px 0 4px">Optional Prescription Image</label>
+                    <label class="muted" style="display:block;margin:8px 0 4px">Optional Prescription Image (requires Live Gemini AI)</label>
                     <input id="rx-file" type="file" accept="image/*" style="margin-bottom:10px" />
-                    <button type="submit" class="btn btn-primary">Decode Prescription</button>
+                    <button type="submit" class="btn btn-primary" ${store.decodingRx ? 'disabled' : ''}>${store.decodingRx ? 'Decoding Prescription...' : 'Decode Prescription'}</button>
                   </form>
                   ${
                     store.decodedRx
-                      ? `<div class="banner-warn" style="margin-top:12px;background:var(--teal-soft);border-color:#99f6e4;color:var(--teal-dark)">
-                          <p style="margin:0 0 6px"><strong>Plain Explanation:</strong> ${esc(store.decodedRx.plainExplanation)}</p>
-                          ${(store.decodedRx.medicines || []).map((m) => `<div>• ${esc(m.name)} ${esc(m.dose)} (${esc(m.timing)} — ${esc(m.timingDetail)})</div>`).join('')}
+                      ? `<div class="banner-warn" style="margin-top:12px;background:${store.decodedRx.fromAi === false ? '#fffbeb' : 'var(--teal-soft)'};border-color:${store.decodedRx.fromAi === false ? '#fde68a' : '#99f6e4'};color:${store.decodedRx.fromAi === false ? '#92400e' : 'var(--teal-dark)'}">
+                          ${store.decodedRx.warning ? `<p style="margin:0 0 8px;font-weight:700">⚠️ ${esc(store.decodedRx.warning)}</p>` : ''}
+                          ${store.decodedRx.patientIssue ? `<p style="margin:0 0 6px"><strong>Patient Issue / Diagnosis:</strong> ${esc(store.decodedRx.patientIssue)}</p>` : ''}
+                          <p style="margin:0 0 8px"><strong>Plain Explanation:</strong> ${esc(store.decodedRx.plainExplanation)}</p>
+                          ${
+                            (store.decodedRx.medicines || []).length
+                              ? `<div style="margin-bottom:8px"><strong>Prescribed Medicines:</strong>
+                                  ${store.decodedRx.medicines.map((m) => `<div>• <strong>${esc(m.name)}</strong> ${esc(m.dose)} — ${esc(m.timing)} (${esc(m.timingDetail)}, ${m.durationDays || 7}d)</div>`).join('')}
+                                 </div>`
+                              : ''
+                          }
+                          ${
+                            (store.decodedRx.advisedTestsAndCare || []).length
+                              ? `<div style="margin-bottom:8px"><strong>Advised Tests &amp; Care:</strong>
+                                  ${store.decodedRx.advisedTestsAndCare.map((a) => `<div>• ${esc(a)}</div>`).join('')}
+                                 </div>`
+                              : ''
+                          }
+                          ${
+                            (store.decodedRx.precautions || []).length
+                              ? `<div style="margin-bottom:8px"><strong>Precautions:</strong>
+                                  ${store.decodedRx.precautions.map((pr) => `<div>• ${esc(pr)}</div>`).join('')}
+                                 </div>`
+                              : ''
+                          }
                           <div class="controls" style="margin-top:8px">
-                            <button id="import-rx-btn" class="btn btn-sm btn-primary">+ Add to My Medicines</button>
-                            <button class="btn btn-sm btn-soft" data-speak="${esc(store.decodedRx.plainExplanation)}">🔊 Read Aloud</button>
+                            ${(store.decodedRx.medicines || []).length ? `<button id="import-rx-btn" class="btn btn-sm btn-primary">+ Add to My Medicines</button>` : ''}
+                            <button class="btn btn-sm btn-soft" data-speak="${esc((store.decodedRx.patientIssue ? store.decodedRx.patientIssue + '. ' : '') + store.decodedRx.plainExplanation)}">🔊 Read Aloud</button>
                           </div>
                         </div>`
                       : ''
@@ -1378,20 +1414,24 @@
       let imageBase64 = null;
       let imageMimeType = null;
       if (file) {
-        imageMimeType = file.type;
+        imageMimeType = file.type || 'image/jpeg';
         imageBase64 = await new Promise((resolve) => {
           const r = new FileReader();
           r.onload = () => resolve(String(r.result).split(',')[1]);
           r.readAsDataURL(file);
         });
       }
+      store.decodingRx = true;
+      render();
       try {
         store.decodedRx = await api('/api/ai/decode-prescription', 'POST', {
           textNote, imageBase64, imageMimeType, targetLanguage: store.lang,
         });
-        render();
       } catch (err) {
         showToast(err.message);
+      } finally {
+        store.decodingRx = false;
+        render();
       }
     });
 
