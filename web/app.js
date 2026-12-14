@@ -21,6 +21,8 @@
     decodingRx: false,
     rxText: '',
     rxImageName: '',
+    rxImageBase64: null,
+    rxImageMimeType: null,
     healthStatus: null,
     donorMatches: null,
     toast: null,
@@ -1424,6 +1426,11 @@
           r.onload = () => resolve(String(r.result).split(',')[1]);
           r.readAsDataURL(file);
         });
+        store.rxImageBase64 = imageBase64;
+        store.rxImageMimeType = imageMimeType;
+      } else if (store.rxImageBase64) {
+        imageBase64 = store.rxImageBase64;
+        imageMimeType = store.rxImageMimeType || 'image/jpeg';
       }
       store.decodingRx = true;
       render();

@@ -65,11 +65,10 @@ public class GeminiAiClient implements AiService {
         String primaryModel = getModel();
         List<String> candidateModels = new ArrayList<>();
         candidateModels.add(primaryModel);
-        if (!"gemini-flash-lite-latest".equalsIgnoreCase(primaryModel)) {
-            candidateModels.add("gemini-flash-lite-latest");
-        }
-        if (!"gemini-3.5-flash-lite".equalsIgnoreCase(primaryModel)) {
-            candidateModels.add("gemini-3.5-flash-lite");
+        for (String fb : List.of("gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite-preview", "gemini-3.5-flash-lite")) {
+            if (!fb.equalsIgnoreCase(primaryModel) && !candidateModels.contains(fb)) {
+                candidateModels.add(fb);
+            }
         }
 
         RuntimeException lastError = null;
