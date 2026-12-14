@@ -62,44 +62,72 @@ public class GeminiAiClient implements AiService {
         payload.put("generationConfig", Map.of("responseMimeType", "application/json"));
 
         boolean forceVertex = "true".equalsIgnoreCase(EnvLoader.get("GEMINI_USE_VERTEX"));
-        String url = forceVertex
-                ? "https://aiplatform.googleapis.com/v1/publishers/google/models/" + getModel() + ":generateContent"
-                : "https://generativelanguage.googleapis.com/v1beta/models/" + getModel() + ":generateContent";
-
-        try {
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .timeout(Duration.ofSeconds(60))
-                    .header("Content-Type", "application/json")
-                    .header("x-goog-api-key", apiKey)
-                    .header("User-Agent", "medibridge-java")
-                    .POST(HttpRequest.BodyPublishers.ofString(JsonCodec.stringify(payload)))
-                    .build();
-
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw new RuntimeException("Gemini API error HTTP " + response.statusCode() + ": " + response.body());
-            }
-
-            Map<String, Object> root = JsonCodec.parseObject(response.body());
-            List<Object> candidates = (List<Object>) root.get("candidates");
-            if (candidates == null || candidates.isEmpty()) {
-                throw new RuntimeException("No candidates returned from Gemini API.");
-            }
-            Map<String, Object> cand0 = (Map<String, Object>) candidates.get(0);
-            Map<String, Object> content = (Map<String, Object>) cand0.get("content");
-            List<Object> respParts = (List<Object>) content.get("parts");
-            Map<String, Object> part0 = (Map<String, Object>) respParts.get(0);
-            String text = String.valueOf(part0.get("text")).trim();
-            if (text.startsWith("```")) {
-                text = text.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "").trim();
-            }
-            return JsonCodec.parseObject(text);
-        } catch (RuntimeException re) {
-            throw re;
-        } catch (Exception ex) {
-            throw new RuntimeException("Failed calling Gemini API: " + ex.getMessage(), ex);
+        String primaryModel = getModel();
+        List<String> candidateModels = new ArrayList<>();
+        candidateModels.add(primaryModel);
+        if (!"gemini-flash-lite-latest".equalsIgnoreCase(primaryModel)) {
+            candidateModels.add("gemini-flash-lite-latest");
         }
+        if (!"gemini-3.5-flash-lite".equalsIgnoreCase(primaryModel)) {
+            candidateModels.add("gemini-3.5-flash-lite");
+        }
+
+        RuntimeException lastError = null;
+        for (int attempt = 0; attempt < candidateModels.size(); attempt++) {
+            String model = candidateModels.get(attempt);
+            String url = forceVertex
+                    ? "https://aiplatform.googleapis.com/v1/publishers/google/models/" + model + ":generateContent"
+                    : "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent";
+            try {
+                HttpRequest request = HttpRequest.newBuilder()
+                        .uri(URI.create(url))
+                        .timeout(Duration.ofSeconds(60))
+                        .header("Content-Type", "application/json")
+                        .header("x-goog-api-key", apiKey)
+                        .header("User-Agent", "medibridge-java")
+                        .POST(HttpRequest.BodyPublishers.ofString(JsonCodec.stringify(payload)))
+                        .build();
+
+                HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                int code = response.statusCode();
+                if (code == 503 || code == 429 || code == 404) {
+                    lastError = new RuntimeException("Gemini API error HTTP " + code + ": " + response.body());
+                    Thread.sleep(700L);
+                    continue;
+                }
+                if (code < 200 || code >= 300) {
+                    throw new RuntimeException("Gemini API error HTTP " + code + ": " + response.body());
+                }
+
+                Map<String, Object> root = JsonCodec.parseObject(response.body());
+                List<Object> candidates = (List<Object>) root.get("candidates");
+                if (candidates == null || candidates.isEmpty()) {
+                    throw new RuntimeException("No candidates returned from Gemini API.");
+                }
+                Map<String, Object> cand0 = (Map<String, Object>) candidates.get(0);
+                Map<String, Object> content = (Map<String, Object>) cand0.get("content");
+                List<Object> respParts = (List<Object>) content.get("parts");
+                Map<String, Object> part0 = (Map<String, Object>) respParts.get(0);
+                String text = String.valueOf(part0.get("text")).trim();
+                if (text.startsWith("```")) {
+                    text = text.replaceFirst("^```(?:json)?\\s*", "").replaceFirst("\\s*```$", "").trim();
+                }
+                return JsonCodec.parseObject(text);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException("Interrupted calling Gemini API", ie);
+            } catch (RuntimeException re) {
+                if (attempt + 1 < candidateModels.size() && re.getMessage() != null
+                        && (re.getMessage().contains("503") || re.getMessage().contains("429"))) {
+                    lastError = re;
+                    continue;
+                }
+                throw re;
+            } catch (Exception ex) {
+                lastError = new RuntimeException("Failed calling Gemini API: " + ex.getMessage(), ex);
+            }
+        }
+        throw lastError != null ? lastError : new RuntimeException("Gemini API failed after retries.");
     }
 
     @Override

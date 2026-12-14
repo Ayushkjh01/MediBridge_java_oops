@@ -19,6 +19,8 @@
     simpleExpCache: {},
     decodedRx: null,
     decodingRx: false,
+    rxText: '',
+    rxImageName: '',
     healthStatus: null,
     donorMatches: null,
     toast: null,
@@ -664,8 +666,8 @@
                       : ''
                   }
                   <form id="rx-decode-form">
-                    <textarea id="rx-text" class="textarea" rows="3" placeholder="Paste doctor prescription note (e.g., Tab Metformin 500mg BD after meals x 30 days)"></textarea>
-                    <label class="muted" style="display:block;margin:8px 0 4px">Optional Prescription Image (requires Live Gemini AI)</label>
+                    <textarea id="rx-text" class="textarea" rows="3" placeholder="Paste doctor prescription note (e.g., Tab Metformin 500mg BD after meals x 30 days)">${esc(store.rxText)}</textarea>
+                    <label class="muted" style="display:block;margin:8px 0 4px">Optional Prescription Image (requires Live Gemini AI)${store.rxImageName ? ` — Selected: <strong>${esc(store.rxImageName)}</strong>` : ''}</label>
                     <input id="rx-file" type="file" accept="image/*" style="margin-bottom:10px" />
                     <button type="submit" class="btn btn-primary" ${store.decodingRx ? 'disabled' : ''}>${store.decodingRx ? 'Decoding Prescription...' : 'Decode Prescription'}</button>
                   </form>
@@ -1410,10 +1412,12 @@
     document.getElementById('rx-decode-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const textNote = document.getElementById('rx-text').value;
+      store.rxText = textNote;
       const file = document.getElementById('rx-file').files?.[0];
       let imageBase64 = null;
       let imageMimeType = null;
       if (file) {
+        store.rxImageName = file.name;
         imageMimeType = file.type || 'image/jpeg';
         imageBase64 = await new Promise((resolve) => {
           const r = new FileReader();
