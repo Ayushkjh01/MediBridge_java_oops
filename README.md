@@ -168,6 +168,6 @@ docker run -p 3000:3000 -e GEMINI_API_KEY="your-key-here" medibridge-java
 
 <div align="center">
 
-**Team Quantum Leapers** · Built with Pure Java 24 OOP
+  · Built with Pure Java 24 OOP
 
 </div>
